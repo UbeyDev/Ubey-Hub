@@ -1,4 +1,4 @@
-local SCRIPT_NAME = "hutan"
+local SCRIPT_NAME = "psr"
 local KEY_FILE = "UbeyHub_SavedKey.txt"
 local FUNCTION_URL = "https://vwwxvemxeztfiyuurhro.supabase.co/functions/v1/verify-key"
 local ANON_KEY = "sb_publishable_rMWL7Qrjw9iG0c29vGZ0bw_O3swXT6n"
@@ -140,3 +140,4 @@ btn.MouseButton1Click:Connect(function()
 		status.Text = tostring(msg)
 	end
 end)
+
