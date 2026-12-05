@@ -2,7 +2,7 @@
 -- UBEY HUB | AUTO FISHING (CastReplication -> JVRollFish -> FishGiver)
 -- Key: Supabase Edge Function (verify-key) + token sesi + heartbeat
 -- Tab: Fishing (hanya on/off, kecepatan Maks, rod otomatis), Player, TP Player,
---      Summit (Mount Relapse), Settings, Credits
+--      Spot Mancing (teleport), Settings, Credits
 -- ==============================================================================
 
 -- ====== CEGAH LOOP DOBEL JIKA DI-EXECUTE ULANG ======
@@ -789,7 +789,7 @@ end
 local FishTab = AddTab("🎣", "Fishing")
 local PlayerTab = AddTab("⚡", "Player")
 local TpTab = AddTab("👥", "TP Player")
-local SummitTab = AddTab("🏔️", "Summit")
+local SpotTab = AddTab("📍", "Spot Mancing")
 local SettingsTab = AddTab("⚙️", "Settings")
 local CreditsTab = AddTab("💎", "Credits")
 SelectTab(FishTab)
@@ -1058,308 +1058,43 @@ Track(Players.PlayerAdded:Connect(function() task.wait(1) ScanAndDisplayPlayers(
 Track(Players.PlayerRemoving:Connect(function() task.wait(0.2) ScanAndDisplayPlayers() end))
 task.spawn(function() task.wait(2) ScanAndDisplayPlayers() end)
 
--- ====== TAB: AUTO SUMMIT (Mount Relapse: JaleMaps.Checkpoints -> Summit -> SummitPlus -> ResetCheckpoint) ======
-CurrentPage = SummitTab.page
-Section("AUTO SUMMIT")
+-- ====== TAB: TELEPORT SPOT MANCING ======
+CurrentPage = SpotTab.page
+Section("TELEPORT SPOT MANCING")
 
-local SUMMIT_DELAY = 0.6
-local SummitToken = 0
-local TgSummit
-local IncludePlus = true
-local SetSummitStatus
+local FishSpots = {
+	{"Danau Senja", CFrame.new(-4430.05615, 258.513885, 12223.0459, -0.112656347, -9.26926536e-09, 0.993633986, -8.66382965e-09, 1, 8.34636271e-09, -0.993633986, -7.66840547e-09, -0.112656347)},
+	{"Air Terjun Embun", CFrame.new(-6124.39258, 527.648376, 16520.8965, 0.430636376, 5.4709492e-08, 0.902525485, 2.69104183e-09, 1, -6.19022416e-08, -0.902525485, 2.90860918e-08, 0.430636376)},
+	{"Kolam Titan", CFrame.new(-5750.35645, 1252.10181, 23930.2871, -0.973423958, -3.3258452e-08, -0.229010344, -3.892319e-08, 1, 2.02188062e-08, 0.229010344, 2.85952844e-08, -0.973423958)},
+	{"Danau Kabut Pinus", CFrame.new(-5800.80127, 1586.20923, 29593.248, -0.664163709, 5.5984934e-08, 0.747587204, -2.34921895e-08, 1, -9.57581818e-08, -0.747587204, -8.11615664e-08, -0.664163709)},
+	{"Danau Puncak Awan", CFrame.new(-5761.36719, 1730.71301, 30757.416, -0.0886232853, 9.58143715e-08, -0.996065199, 2.13680718e-08, 1, 9.42916785e-08, 0.996065199, -1.2927555e-08, -0.0886232853)},
+}
 
-local function CheckpointFolder()
-	local maps = Workspace:FindFirstChild("JaleMaps")
-	return maps and maps:FindFirstChild("Checkpoints")
-end
+local SetSpotStatus
 
-local MAX_CP = 25
-
--- cari CP berdasarkan nomor (CP1 / CP01 sama saja)
-local function FindCP(n)
-	local f = CheckpointFolder()
-	if not f then return nil end
-	for _, c in ipairs(f:GetChildren()) do
-		if c:IsA("PVInstance") and tonumber(string.match(c.Name, "^CP0*(%d+)$")) == n then
-			return c
-		end
+local function TeleportToSpot(name, cf)
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if not hrp then
+		SetSpotStatus("Karakter tidak ada.")
+		return false
 	end
-end
-
-local function Named(name)
-	local f = CheckpointFolder()
-	return f and f:FindFirstChild(name)
-end
-
-local function GoTo(inst)
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not (hrp and inst and inst:IsA("PVInstance")) then return false end
+	SetSpotStatus("Teleport ke " .. name .. "...")
+	-- spot jauh: minta server me-load area tujuan dulu
+	pcall(function() LocalPlayer:RequestStreamingAround(cf.Position, 2) end)
 	hrp.AssemblyLinearVelocity = Vector3.zero
-	hrp.CFrame = inst:GetPivot() + Vector3.new(0, 4, 0)
-	if firetouchinterest then
-		local parts = {}
-		if inst:IsA("BasePart") then parts[1] = inst end
-		for _, d in ipairs(inst:GetDescendants()) do
-			if d:IsA("BasePart") and #parts < 12 then parts[#parts + 1] = d end
-		end
-		for _, part in ipairs(parts) do
-			pcall(function()
-				firetouchinterest(hrp, part, 0)
-				firetouchinterest(hrp, part, 1)
-			end)
-		end
-	end
+	hrp.CFrame = cf + Vector3.new(0, 2, 0)
+	SetSpotStatus("Sampai di " .. name .. ". Pegang rod lalu nyalakan Auto Fishing.")
 	return true
 end
 
-local function Active(token)
-	return Alive() and SummitToken == token and IsVerified()
-end
-
--- tunggu objek ter-render; timeout (detik) opsional, nil = tunggu terus
-local function WaitFor(token, getter, label, timeout)
-	local t0, lastReq = os.clock(), 0
-	while Active(token) do
-		local inst = getter()
-		if inst then return inst end
-		if timeout and os.clock() - t0 >= timeout then return nil end
-		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-		if hrp and os.clock() - lastReq > 2 then
-			lastReq = os.clock()
-			pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position) end)
-		end
-		SetSummitStatus(string.format("Menunggu %s render... (%ds)", label, math.floor(os.clock() - t0)))
-		task.wait(0.25)
-	end
-	return nil
-end
-
-local function FlatDir(v)
-	local h = v and Vector3.new(v.X, 0, v.Z) or Vector3.new(0, 0, -1)
-	if h.Magnitude < 0.01 then h = Vector3.new(0, 0, -1) end
-	return h.Unit
-end
-
--- Tahap 1: minta server me-load area di titik kandidat (mulai dari arah CP sebelumnya)
-local function Discover(token, getter, label, fromPos, heading, budget)
-	local inst = getter()
-	if inst then return inst end
-	local h = FlatDir(heading)
-	local angles = {0, 30, -30, 60, -60, 90, -90, 135, -135, 180}
-	local t0 = os.clock()
-	for r = 40, 800, 40 do
-		for _, deg in ipairs(angles) do
-			if not Active(token) or os.clock() - t0 > budget then return nil end
-			local rad = math.rad(deg)
-			local dir = Vector3.new(
-				h.X * math.cos(rad) - h.Z * math.sin(rad), 0,
-				h.X * math.sin(rad) + h.Z * math.cos(rad)
-			)
-			local pos = fromPos + dir * r + Vector3.new(0, r * 0.2, 0)
-			SetSummitStatus(string.format("Mencari %s... (jarak %d)", label, r))
-			pcall(function() LocalPlayer:RequestStreamingAround(pos, 0.4) end)
-			inst = getter()
-			if inst then return inst end
-		end
-	end
-	return nil
-end
-
--- Tahap 2: karakter terbang (noclip) ke arah CP berikutnya sampai objeknya muncul
-local FLY_SPEED = 70
-local function FlySearch(token, getter, label, heading, budget)
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return nil end
-
-	local flat = FlatDir(heading)
-	local hm = heading and Vector3.new(heading.X, 0, heading.Z).Magnitude or 0
-	local slope = hm > 1 and math.clamp(heading.Y / hm, -0.3, 0.6) or 0.2
-	local dir = (flat + Vector3.new(0, slope, 0)).Unit
-
-	-- noclip + anchor selama terbang
-	local saved = {}
-	for _, p in ipairs(char:GetDescendants()) do
-		if p:IsA("BasePart") and p.CanCollide then
-			saved[#saved + 1] = p
-			p.CanCollide = false
-		end
-	end
-	hrp.Anchored = true
-	hrp.CFrame = hrp.CFrame + Vector3.new(0, 25, 0)
-
-	local found
-	local t0, lastReq = os.clock(), 0
-	while Active(token) and os.clock() - t0 < budget do
-		local dt = task.wait()
-		if not hrp.Parent then break end
-		hrp.CFrame = hrp.CFrame + dir * FLY_SPEED * dt
-		if os.clock() - lastReq > 0.4 then
-			lastReq = os.clock()
-			task.spawn(function()
-				pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position, 0.2) end)
-			end)
-			SetSummitStatus("Terbang mencari " .. label .. "...")
-		end
-		found = getter()
-		if found then break end
-	end
-
-	pcall(function()
-		hrp.Anchored = false
-		hrp.AssemblyLinearVelocity = Vector3.zero
-		for _, p in ipairs(saved) do p.CanCollide = true end
+for i, spot in ipairs(FishSpots) do
+	Button(i .. ". " .. spot[1], "Teleport ke spot mancing ini.", "Teleport", function(btn)
+		local ok = TeleportToSpot(spot[1], spot[2])
+		Flash(btn, ok and "Berhasil ✓" or "Gagal", ok)
 	end)
-	return found
 end
 
-local function Find(token, getter, label, fromPos, heading, limit)
-	local inst = getter()
-	if inst then return inst end
-	limit = limit or 40
-	inst = Discover(token, getter, label, fromPos or Vector3.zero, heading, limit * 0.6)
-	if inst or not Active(token) then return inst end
-	return FlySearch(token, getter, label, heading, limit * 0.4)
-end
-
-local function TeleportTo(token, inst, text)
-	while Active(token) and not GoTo(inst) do
-		SetSummitStatus("Menunggu karakter siap...")
-		task.wait(0.3)
-	end
-	if not Active(token) then return false end
-	SetSummitStatus(text)
-	task.wait(SUMMIT_DELAY)
-	return true
-end
-
--- Reset checkpoint lewat remote Knit (hasil Cobalt)
-local ResetRF
-local function ResetCheckpoint()
-	if not (ResetRF and ResetRF.Parent) then
-		ResetRF = nil
-		pcall(function()
-			ResetRF = ReplicatedStorage.Shared.Packages._Index["sleitnick_knit@1.7.0"].knit
-				.Services.CheckpointService.RF.ResetCheckpoint
-		end)
-		if not ResetRF then
-			for _, v in ipairs(ReplicatedStorage:GetDescendants()) do
-				if v.Name == "ResetCheckpoint" and v:IsA("RemoteFunction") then ResetRF = v break end
-			end
-		end
-	end
-	if not ResetRF then return false end
-	local ok = pcall(function() ResetRF:InvokeServer() end)
-	return ok
-end
-
--- kembali ke spawn setelah reset (fallback: respawn karakter)
-local function ReturnToSpawn(token)
-	local spawn
-	pcall(function()
-		local sp = Workspace.JaleMaps.Spawns
-		for _, d in ipairs(sp:GetDescendants()) do
-			if d:IsA("BasePart") then spawn = d break end
-		end
-	end)
-	if spawn then
-		GoTo(spawn)
-	else
-		pcall(function()
-			local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
-			if hum then hum.Health = 0 end
-		end)
-		task.wait(3)
-	end
-	task.wait(SUMMIT_DELAY)
-end
-
-local function SummitLoop(token)
-	local round = 0
-	while Active(token) do
-		round += 1
-
-		-- 1) CP1 sampai MAX_CP berurutan; tiap CP ditunggu sampai ter-render (maks 12 detik)
-		local lastPos, heading
-		do
-			local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-			lastPos = hrp0 and hrp0.Position
-			heading = hrp0 and hrp0.CFrame.LookVector
-		end
-		for n = 1, MAX_CP do
-			if not Active(token) then return end
-			local cp = Find(token, function() return FindCP(n) end, "CP" .. n, lastPos, heading, 40)
-			if cp then
-				local p = cp:GetPivot().Position
-				if lastPos and (p - lastPos).Magnitude > 1 then heading = p - lastPos end
-				lastPos = p
-				if not TeleportTo(token, cp, "Putaran " .. round .. ": CP" .. n) then return end
-			else
-				SetSummitStatus("CP" .. n .. " tidak ditemukan, dilewati.")
-				task.wait(0.5)
-			end
-		end
-		if not Active(token) then return end
-
-		-- 2) Summit
-		local summit = Find(token, function() return Named("Summit") end, "Summit", lastPos, heading, 40)
-		if summit then
-			local p = summit:GetPivot().Position
-			if lastPos and (p - lastPos).Magnitude > 1 then heading = p - lastPos end
-			lastPos = p
-			if not TeleportTo(token, summit, "Putaran " .. round .. ": Summit") then return end
-		end
-
-		-- 3) SummitPlus (opsional)
-		if IncludePlus then
-			local plus = Find(token, function() return Named("SummitPlus") end, "SummitPlus", lastPos, heading, 15)
-			if plus and not TeleportTo(token, plus, "Putaran " .. round .. ": SummitPlus") then return end
-		end
-
-		-- 4) reset checkpoint lalu ulang
-		if not Active(token) then return end
-		SetSummitStatus("Putaran " .. round .. ": Reset checkpoint...")
-		if not ResetCheckpoint() then
-			SetSummitStatus("Remote ResetCheckpoint tidak ditemukan. Berhenti.")
-			break
-		end
-		task.wait(SUMMIT_DELAY)
-		ReturnToSpawn(token)
-	end
-	if SummitToken == token and TgSummit then TgSummit.Set(false) end
-end
-
-TgSummit = Toggle("Auto Summit", "CP berurutan, Summit, SummitPlus, Reset, diulang.", function(v)
-	SummitToken += 1
-	if v then
-		if State.Running then
-			State.Running = false
-			if TgFish then TgFish.Set(false) end
-			CancelCast()
-		end
-		local t = SummitToken
-		task.spawn(SummitLoop, t)
-	else
-		SetSummitStatus("Berhenti.")
-	end
-end)
-
-local TgPlus = Toggle("Sertakan SummitPlus", "Ikut ke SummitPlus setelah Summit.", function(v)
-	IncludePlus = v
-end)
-TgPlus.Set(true)
-
-Input("Jumlah CP", "Banyak checkpoint sebelum Summit (default 25).", MAX_CP, "25", function(t, box)
-	if not IsVerified() then return end
-	local num = math.clamp(math.floor(tonumber(t) or MAX_CP), 1, 100)
-	box.Text = tostring(num)
-	MAX_CP = num
-end)
-
-NumInput("Jeda per Titik (detik)", "Min 0.3, naikkan jika ada checkpoint tidak tercatat.", 0.3, 3, function(v) SUMMIT_DELAY = v end)
-
-SetSummitStatus = StatusCard("Siap. Matikan Auto Fishing saat Summit jalan.")
+SetSpotStatus = StatusCard("Pilih spot lalu tekan Teleport.")
 
 -- ====== TAB 4: SETTINGS ======
 CurrentPage = SettingsTab.page
