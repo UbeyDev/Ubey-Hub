@@ -1073,17 +1073,17 @@ local function CheckpointFolder()
 	return maps and maps:FindFirstChild("Checkpoints")
 end
 
--- daftar CP yang sedang ter-load, urut berdasarkan nomor
-local function ListCPs()
-	local out = {}
+local MAX_CP = 25
+
+-- cari CP berdasarkan nomor (CP1 / CP01 sama saja)
+local function FindCP(n)
 	local f = CheckpointFolder()
-	if not f then return out end
+	if not f then return nil end
 	for _, c in ipairs(f:GetChildren()) do
-		local n = tonumber(string.match(c.Name, "^CP(%d+)$"))
-		if n and c:IsA("PVInstance") then out[#out + 1] = {n = n, inst = c} end
+		if c:IsA("PVInstance") and tonumber(string.match(c.Name, "^CP0*(%d+)$")) == n then
+			return c
+		end
 	end
-	table.sort(out, function(a, b) return a.n < b.n end)
-	return out
 end
 
 local function Named(name)
@@ -1192,24 +1192,15 @@ local function SummitLoop(token)
 	while Active(token) do
 		round += 1
 
-		-- 1) semua checkpoint berurutan (scan ulang agar CP yang baru ter-stream ikut)
-		local visited = {}
-		while Active(token) do
-			local nextCP
-			for _, e in ipairs(ListCPs()) do
-				if not visited[e.n] then nextCP = e break end
-			end
-			if not nextCP then
-				-- belum ada CP sama sekali? tunggu sebentar sebelum menyerah
-				if next(visited) == nil then
-					local first = WaitFor(token, function() return ListCPs()[1] end, "CP", 10)
-					if not first then break end
-				else
-					break
-				end
+		-- 1) CP1 sampai MAX_CP berurutan; tiap CP ditunggu sampai ter-render (maks 12 detik)
+		for n = 1, MAX_CP do
+			if not Active(token) then return end
+			local cp = WaitFor(token, function() return FindCP(n) end, "CP" .. n, 12)
+			if cp then
+				if not TeleportTo(token, cp, "Putaran " .. round .. ": CP" .. n) then return end
 			else
-				visited[nextCP.n] = true
-				if not TeleportTo(token, nextCP.inst, "Putaran " .. round .. ": CP" .. nextCP.n) then return end
+				SetSummitStatus("CP" .. n .. " tidak ditemukan, dilewati.")
+				task.wait(0.5)
 			end
 		end
 		if not Active(token) then return end
@@ -1256,6 +1247,13 @@ local TgPlus = Toggle("Sertakan SummitPlus", "Ikut ke SummitPlus setelah Summit.
 	IncludePlus = v
 end)
 TgPlus.Set(true)
+
+Input("Jumlah CP", "Banyak checkpoint sebelum Summit (default 25).", MAX_CP, "25", function(t, box)
+	if not IsVerified() then return end
+	local num = math.clamp(math.floor(tonumber(t) or MAX_CP), 1, 100)
+	box.Text = tostring(num)
+	MAX_CP = num
+end)
 
 NumInput("Jeda per Titik (detik)", "Min 0.3, naikkan jika ada checkpoint tidak tercatat.", 0.3, 3, function(v) SUMMIT_DELAY = v end)
 
@@ -1414,4 +1412,3 @@ task.spawn(function()
 	end
 	KeyFrame.Visible = true
 end)
-
