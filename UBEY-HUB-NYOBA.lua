@@ -1135,6 +1135,66 @@ local function WaitFor(token, getter, label, timeout)
 	return nil
 end
 
+local function FlatDir(v)
+	local h = v and Vector3.new(v.X, 0, v.Z) or Vector3.new(0, 0, -1)
+	if h.Magnitude < 0.01 then h = Vector3.new(0, 0, -1) end
+	return h.Unit
+end
+
+-- Tahap 1: minta server me-load area di titik kandidat (mulai dari arah CP sebelumnya)
+local function Discover(token, getter, label, fromPos, heading, budget)
+	local inst = getter()
+	if inst then return inst end
+	local h = FlatDir(heading)
+	local angles = {0, 30, -30, 60, -60, 90, -90, 135, -135, 180}
+	local t0 = os.clock()
+	for r = 40, 800, 40 do
+		for _, deg in ipairs(angles) do
+			if not Active(token) or os.clock() - t0 > budget then return nil end
+			local rad = math.rad(deg)
+			local dir = Vector3.new(
+				h.X * math.cos(rad) - h.Z * math.sin(rad), 0,
+				h.X * math.sin(rad) + h.Z * math.cos(rad)
+			)
+			local pos = fromPos + dir * r + Vector3.new(0, r * 0.2, 0)
+			SetSummitStatus(string.format("Mencari %s... (jarak %d)", label, r))
+			pcall(function() LocalPlayer:RequestStreamingAround(pos, 0.4) end)
+			inst = getter()
+			if inst then return inst end
+		end
+	end
+	return nil
+end
+
+-- Tahap 2: karakter berjalan ke arah CP berikutnya sampai objeknya muncul
+local function WalkSearch(token, getter, label, heading, budget)
+	local h = FlatDir(heading)
+	local t0 = os.clock()
+	while Active(token) and os.clock() - t0 < budget do
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		local hrp = char and char:FindFirstChild("HumanoidRootPart")
+		if hum and hrp then
+			SetSummitStatus("Berjalan mencari " .. label .. "...")
+			hum:MoveTo(hrp.Position + h * 40)
+			pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position, 0.3) end)
+		end
+		task.wait(0.5)
+		local inst = getter()
+		if inst then return inst end
+	end
+	return nil
+end
+
+local function Find(token, getter, label, fromPos, heading, limit)
+	local inst = getter()
+	if inst then return inst end
+	limit = limit or 40
+	inst = Discover(token, getter, label, fromPos or Vector3.zero, heading, limit * 0.6)
+	if inst or not Active(token) then return inst end
+	return WalkSearch(token, getter, label, heading, limit * 0.4)
+end
+
 local function TeleportTo(token, inst, text)
 	while Active(token) and not GoTo(inst) do
 		SetSummitStatus("Menunggu karakter siap...")
@@ -1193,10 +1253,19 @@ local function SummitLoop(token)
 		round += 1
 
 		-- 1) CP1 sampai MAX_CP berurutan; tiap CP ditunggu sampai ter-render (maks 12 detik)
+		local lastPos, heading
+		do
+			local hrp0 = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+			lastPos = hrp0 and hrp0.Position
+			heading = hrp0 and hrp0.CFrame.LookVector
+		end
 		for n = 1, MAX_CP do
 			if not Active(token) then return end
-			local cp = WaitFor(token, function() return FindCP(n) end, "CP" .. n, 12)
+			local cp = Find(token, function() return FindCP(n) end, "CP" .. n, lastPos, heading, 40)
 			if cp then
+				local p = cp:GetPivot().Position
+				if lastPos and (p - lastPos).Magnitude > 1 then heading = p - lastPos end
+				lastPos = p
 				if not TeleportTo(token, cp, "Putaran " .. round .. ": CP" .. n) then return end
 			else
 				SetSummitStatus("CP" .. n .. " tidak ditemukan, dilewati.")
@@ -1206,12 +1275,17 @@ local function SummitLoop(token)
 		if not Active(token) then return end
 
 		-- 2) Summit
-		local summit = WaitFor(token, function() return Named("Summit") end, "Summit", 15)
-		if summit and not TeleportTo(token, summit, "Putaran " .. round .. ": Summit") then return end
+		local summit = Find(token, function() return Named("Summit") end, "Summit", lastPos, heading, 40)
+		if summit then
+			local p = summit:GetPivot().Position
+			if lastPos and (p - lastPos).Magnitude > 1 then heading = p - lastPos end
+			lastPos = p
+			if not TeleportTo(token, summit, "Putaran " .. round .. ": Summit") then return end
+		end
 
 		-- 3) SummitPlus (opsional)
 		if IncludePlus then
-			local plus = WaitFor(token, function() return Named("SummitPlus") end, "SummitPlus", 8)
+			local plus = Find(token, function() return Named("SummitPlus") end, "SummitPlus", lastPos, heading, 15)
 			if plus and not TeleportTo(token, plus, "Putaran " .. round .. ": SummitPlus") then return end
 		end
 
