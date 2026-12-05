@@ -1166,24 +1166,52 @@ local function Discover(token, getter, label, fromPos, heading, budget)
 	return nil
 end
 
--- Tahap 2: karakter berjalan ke arah CP berikutnya sampai objeknya muncul
-local function WalkSearch(token, getter, label, heading, budget)
-	local h = FlatDir(heading)
-	local t0 = os.clock()
-	while Active(token) and os.clock() - t0 < budget do
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if hum and hrp then
-			SetSummitStatus("Berjalan mencari " .. label .. "...")
-			hum:MoveTo(hrp.Position + h * 40)
-			pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position, 0.3) end)
+-- Tahap 2: karakter terbang (noclip) ke arah CP berikutnya sampai objeknya muncul
+local FLY_SPEED = 70
+local function FlySearch(token, getter, label, heading, budget)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+
+	local flat = FlatDir(heading)
+	local hm = heading and Vector3.new(heading.X, 0, heading.Z).Magnitude or 0
+	local slope = hm > 1 and math.clamp(heading.Y / hm, -0.3, 0.6) or 0.2
+	local dir = (flat + Vector3.new(0, slope, 0)).Unit
+
+	-- noclip + anchor selama terbang
+	local saved = {}
+	for _, p in ipairs(char:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then
+			saved[#saved + 1] = p
+			p.CanCollide = false
 		end
-		task.wait(0.5)
-		local inst = getter()
-		if inst then return inst end
 	end
-	return nil
+	hrp.Anchored = true
+	hrp.CFrame = hrp.CFrame + Vector3.new(0, 25, 0)
+
+	local found
+	local t0, lastReq = os.clock(), 0
+	while Active(token) and os.clock() - t0 < budget do
+		local dt = task.wait()
+		if not hrp.Parent then break end
+		hrp.CFrame = hrp.CFrame + dir * FLY_SPEED * dt
+		if os.clock() - lastReq > 0.4 then
+			lastReq = os.clock()
+			task.spawn(function()
+				pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position, 0.2) end)
+			end)
+			SetSummitStatus("Terbang mencari " .. label .. "...")
+		end
+		found = getter()
+		if found then break end
+	end
+
+	pcall(function()
+		hrp.Anchored = false
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		for _, p in ipairs(saved) do p.CanCollide = true end
+	end)
+	return found
 end
 
 local function Find(token, getter, label, fromPos, heading, limit)
@@ -1192,7 +1220,7 @@ local function Find(token, getter, label, fromPos, heading, limit)
 	limit = limit or 40
 	inst = Discover(token, getter, label, fromPos or Vector3.zero, heading, limit * 0.6)
 	if inst or not Active(token) then return inst end
-	return WalkSearch(token, getter, label, heading, limit * 0.4)
+	return FlySearch(token, getter, label, heading, limit * 0.4)
 end
 
 local function TeleportTo(token, inst, text)
