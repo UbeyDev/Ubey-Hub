@@ -596,6 +596,7 @@ end
 local FishTab = AddTab("🎣", "Fishing")
 local PlayerTab = AddTab("⚡", "Player")
 local TpTab = AddTab("👥", "TP Player")
+local SummitTab = AddTab("🏔️", "Summit")
 local SettingsTab = AddTab("⚙️", "Settings")
 local CreditsTab = AddTab("💎", "Credits")
 SelectTab(FishTab)
@@ -864,6 +865,117 @@ Track(Players.PlayerAdded:Connect(function() task.wait(1) ScanAndDisplayPlayers(
 Track(Players.PlayerRemoving:Connect(function() task.wait(0.2) ScanAndDisplayPlayers() end))
 task.spawn(function() task.wait(2) ScanAndDisplayPlayers() end)
 
+-- ====== TAB: AUTO SUMMIT (BaseCamp -> CP01..CP18 -> Peak -> BaseCamp) ======
+CurrentPage = SummitTab.page
+Section("AUTO SUMMIT")
+
+local SUMMIT_DELAY = 0.6
+local SummitToken = 0
+local TgSummit
+
+local function SummitRoute()
+	local map = Workspace:FindFirstChild("Map")
+	return map and map:FindFirstChild("SummitRoute")
+end
+
+local function GoTo(inst)
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (hrp and inst and inst:IsA("PVInstance")) then return false end
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.CFrame = inst:GetPivot() + Vector3.new(0, 4, 0)
+	if firetouchinterest then
+		local parts = {}
+		if inst:IsA("BasePart") then parts[1] = inst end
+		for _, d in ipairs(inst:GetDescendants()) do
+			if d:IsA("BasePart") and #parts < 12 then parts[#parts + 1] = d end
+		end
+		for _, part in ipairs(parts) do
+			pcall(function()
+				firetouchinterest(hrp, part, 0)
+				firetouchinterest(hrp, part, 1)
+			end)
+		end
+	end
+	return true
+end
+
+local SetSummitStatus
+
+local function ResolveStep(kind, name)
+	local sr = SummitRoute()
+	if not sr then return nil end
+	if kind == "cp" then
+		local f = sr:FindFirstChild("Checkpoints")
+		return f and f:FindFirstChild(name)
+	end
+	return sr:FindFirstChild(name)
+end
+
+-- Tunggu sampai titik selesai render (tidak pernah dilewati)
+local function WaitForStep(token, kind, name, label)
+	local t0, lastReq = os.clock(), 0
+	while Alive() and SummitToken == token and IsVerified() do
+		local inst = ResolveStep(kind, name)
+		if inst then return inst end
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp and os.clock() - lastReq > 2 then
+			lastReq = os.clock()
+			pcall(function() LocalPlayer:RequestStreamingAround(hrp.Position) end)
+		end
+		SetSummitStatus(string.format("Menunggu %s render... (%ds)", label, math.floor(os.clock() - t0)))
+		task.wait(0.25)
+	end
+	return nil
+end
+
+local function SummitLoop(token)
+	local round = 0
+	while Alive() and SummitToken == token and IsVerified() do
+		round += 1
+		local steps = {{"bc", "BaseCamp", "BaseCamp (awal)"}}
+		for i = 1, 18 do
+			local n = string.format("CP%02d", i)
+			steps[#steps + 1] = {"cp", n, n}
+		end
+		steps[#steps + 1] = {"sr", "Peak", "Peak / Summit"}
+		steps[#steps + 1] = {"bc", "BaseCamp", "BaseCamp (selesai)"}
+
+		for _, st in ipairs(steps) do
+			local inst = WaitForStep(token, st[1], st[2], st[3])
+			if not inst then return end
+			-- ulangi sampai teleport berhasil (misal karakter sedang respawn)
+			while Alive() and SummitToken == token and not GoTo(inst) do
+				SetSummitStatus("Menunggu karakter siap...")
+				task.wait(0.3)
+			end
+			if not (Alive() and SummitToken == token) then return end
+			SetSummitStatus("Putaran " .. round .. ": " .. st[3])
+			task.wait(SUMMIT_DELAY)
+		end
+	end
+	if SummitToken == token and TgSummit then TgSummit.Set(false) end
+end
+
+TgSummit = Toggle("Auto Summit", "BaseCamp, CP01-CP18, Peak, lalu BaseCamp, diulang.", function(v)
+	SummitToken += 1
+	if v then
+		if State.Running then
+			State.Running = false
+			if TgFish then TgFish.Set(false) end
+			CancelCast()
+		end
+		local t = SummitToken
+		task.spawn(SummitLoop, t)
+	else
+		SetSummitStatus("Berhenti.")
+	end
+end)
+
+NumInput("Jeda per Titik (detik)", "Min 0.3, naikkan jika ada checkpoint tidak tercatat.", 0.3, 3, function(v) SUMMIT_DELAY = v end)
+
+SetSummitStatus = StatusCard("Siap. Matikan Auto Fishing saat Summit jalan.")
+
 -- ====== TAB 4: SETTINGS ======
 CurrentPage = SettingsTab.page
 Section("SETTINGS & PERFORMANCE")
@@ -1014,4 +1126,3 @@ task.spawn(function()
 	end
 	KeyFrame.Visible = true
 end)
-
