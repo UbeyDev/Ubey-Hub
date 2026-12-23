@@ -1,5 +1,6 @@
--- AUTO WARUNG v5.1 | tanpa ojol, layani TP ke pembeli, pukul maling, beli bahan & isi kulkas per waktu, anti AFK
---   Pukul maling, AFK, beli bahan (timer), isi kulkas (timer) berjalan sejak script dimuat (tidak perlu AUTO).
+-- AUTO WARUNG v5.2 | tanpa ojol, layani TP ke pembeli, pukul maling, beli bahan & isi kulkas per waktu,
+-- buang makanan saat tutup / macet, anti AFK
+--   Pukul maling, AFK, beli bahan (timer), isi kulkas (timer), buang makanan berjalan sejak script dimuat.
 --   Masak dan layani berjalan di dua loop terpisah (AUTO).
 pcall(function() if getgenv().WarungV4Clean then getgenv().WarungV4Clean() end end)
 
@@ -23,10 +24,13 @@ local TARGET_NAMES = {"maling"}   -- hanya model di Workspace.Gangguan yang nama
 local HIT_GAP = 0.5               -- detik antar percobaan pukul
 local EVERY = {Bahan = 30, Kulkas = 60}  -- detik antar beli bahan / isi kulkas (bisa diubah di GUI)
 local MIN_EVERY = 5               -- batas terendah interval (detik)
+local BUANG_TUNGGU = 45           -- setelah warung tutup, tunggu pembeli maksimal segini lama sebelum buang
+local BUANG_MACET = 12            -- tas penuh + ada sisa tak terpakai tanpa kemajuan selama ini -> buang sisa
 
 local T0 = os.clock()
 local conns = {}
-local opt = {Masak = true, Layani = true, Maling = true, AFK = true, Bahan = false, Kulkas = false}
+local opt = {Masak = true, Layani = true, Maling = true, AFK = true, Bahan = false, Kulkas = false,
+	BuangTutup = true, BuangMacet = true}
 local on, run, served, cookedN = false, 0, 0, 0
 local alive = true
 local nextBahan, nextKulkas = 0, 0   -- waktu (os.clock) jadwal berikutnya; 0 = langsung
@@ -45,7 +49,7 @@ gui.ResetOnSpawn = false
 gui.Parent = (gethui and gethui()) or PlayerGui
 
 local f = Instance.new("Frame")
-f.Size = UDim2.fromOffset(210, 362)
+f.Size = UDim2.fromOffset(210, 424)
 f.Position = UDim2.fromOffset(10, 70)
 f.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 f.Active = true
@@ -137,12 +141,15 @@ mkToggle("Bahan", "Bahan", 8, 106, 94, function(v) if v then nextBahan = 0 end e
 local btnBeli = mkBtn("BELI BAHAN", 108, 106, 94, 26, Color3.fromRGB(190, 120, 30), 11)
 mkToggle("Kulkas", "Kulkas", 8, 136, 94, function(v) if v then nextKulkas = 0 end end)
 local btnKulkas = mkBtn("ISI KULKAS", 108, 136, 94, 26, Color3.fromRGB(30, 130, 190), 11)
-mkInput("Bahan tiap (dtk)", 166, "Bahan")
-mkInput("Kulkas tiap (dtk)", 194, "Kulkas")
+mkToggle("B.Tutup", "BuangTutup", 8, 166, 94)
+mkToggle("B.Macet", "BuangMacet", 108, 166, 94)
+local btnBuang = mkBtn("BUANG SEMUA SEKARANG", 8, 196, 194, 26, Color3.fromRGB(150, 70, 70), 11)
+mkInput("Bahan tiap (dtk)", 228, "Bahan")
+mkInput("Kulkas tiap (dtk)", 256, "Kulkas")
 
-local btnCopy = mkBtn("COPY LOG", 8, 224, 194, 26, Color3.fromRGB(70, 90, 160), 12)
-local lblInfo = mkLbl(256, 48)
-local lblStatus = mkLbl(306, 52)
+local btnCopy = mkBtn("COPY LOG", 8, 286, 194, 26, Color3.fromRGB(70, 90, 160), 12)
+local lblInfo = mkLbl(318, 48)
+local lblStatus = mkLbl(368, 52)
 lblStatus.Text = "Siap. Pukul maling & AFK aktif. Tekan AUTO untuk masak/layani."
 local function setStatus(t) lblStatus.Text = t end
 
@@ -167,10 +174,11 @@ local function flat(v, d, maxd)
 	return "{" .. table.concat(p, ", ") .. "}"
 end
 
--- ===== MENU (hanya untuk menyamakan nama tampilan dengan id server) =====
+-- ===== MENU (menyamakan nama tampilan dengan id server) =====
+-- ids: urutan = id yang dicoba duluan. Kalau server menjawab "Menu tidak dikenal", id berikutnya dicoba otomatis.
 local MENU = {
 	{name = "Gorengan", ids = {"gorengan"}},
-	{name = "Es Teh Manis", ids = {"estehmanis", "esteh"}},
+	{name = "Es Teh Manis", ids = {"esteh", "estehmanis", "tehmanis"}},
 	{name = "Mie Instan Rebus", ids = {"mieinstan"}},
 	{name = "Lele Goreng", ids = {"lelegoreng"}},
 	{name = "Kopi Hitam", ids = {"kopihitam"}},
@@ -179,7 +187,7 @@ local MENU = {
 	{name = "Pisang Goreng", ids = {"pisgor"}},
 	{name = "Nasi Goreng", ids = {"nasigoreng"}},
 	{name = "Ayam Geprek", ids = {"ayamgeprek", "geprek"}},
-	{name = "Bakso Kuah", ids = {"baksokuah", "bakso"}},
+	{name = "Bakso Kuah", ids = {"bakso", "baksokuah"}},
 	{name = "Sate Ayam", ids = {"sateayam"}},
 	{name = "Pecel Lele", ids = {"pecellele"}},
 	{name = "Soto Ayam", ids = {"sotoayam"}},
@@ -202,6 +210,16 @@ local function nameOfKey(k)
 	return e and e.name or k
 end
 
+local badId = {}       -- id yang ditolak server ("Menu tidak dikenal")
+local unknownT = -1e9  -- kapan terakhir server bilang "Menu tidak dikenal"
+local function pickId(e)
+	for _, id in ipairs(e.ids) do
+		if not badId[id] then return id end
+	end
+	badId = {}   -- semua sudah ditolak: ulang dari awal
+	return e.ids[1]
+end
+
 -- ===== STATE & NOTIFY =====
 local S = {}
 conns[#conns + 1] = rUpdate.OnClientEvent:Connect(function(st)
@@ -216,6 +234,7 @@ if rNotify and rNotify.ClassName == "RemoteEvent" then
 		local tx = type(d) == "table" and tostring(d.teks) or tostring(d)
 		log("NOTIFY " .. tx)
 		lastNote, lastNoteT = tx, os.clock()
+		if tx:find("Menu tidak dikenal", 1, true) then unknownT = os.clock() end
 		local nm = tx:match("^[^%w]*(.-)%s+mulai dimasak")
 		if nm then
 			local k = keyOf(nm)
@@ -510,8 +529,8 @@ pcall(function()
 	end)
 end)
 
--- ===== URUSAN KELUAR (beli bahan & isi kulkas) =====
--- Satu kunci `buying` dipakai bersama supaya dua urusan tidak berjalan bersamaan.
+-- ===== URUSAN KELUAR (beli bahan, isi kulkas, buang makanan) =====
+-- Satu kunci `buying` dipakai bersama supaya urusan tidak berjalan bersamaan.
 -- Caranya: simpan posisi -> TP ke tempatnya -> kirim remote -> kembali ke posisi semula.
 local buyN, kulkasN = 0, 0
 local buying = false
@@ -601,8 +620,11 @@ local function beliBahan()
 	return true
 end
 
--- ===== KULKAS (lapak milik kita dikenali dari atribut NamaWarung) =====
--- Lapak: Workspace.Petak.PetakN (atribut NamaWarung, PusatPetak). Kulkas: Minuman.KotakPendingin*.
+-- ===== KULKAS MINUMAN (LemariEs) di lapak milik kita =====
+-- Lapak: Workspace.Petak.PetakN (atribut NamaWarung, PusatPetak). Kulkas jualan: model LemariEs.
+-- KotakPendingin = kulkas bahan (tidak disentuh), PromptEkspansi = beli ekspansi (tidak disentuh).
+local KULKAS_MODELS = {"lemaries"}   -- cocok sebagian, huruf kecil. Tambah nama lain di sini kalau ada.
+
 local function myPetak()
 	local root = workspace:FindFirstChild("Petak")
 	if not root then return nil end
@@ -621,21 +643,27 @@ local function myPetak()
 	return best
 end
 
--- hanya prompt di dalam model KotakPendingin* milik lapak kita (prompt Ekspansi tidak ikut)
+local function inKulkasModel(d, pt)
+	local x = d.Parent
+	while x and x ~= pt do
+		local n = x.Name:lower()
+		for _, k in ipairs(KULKAS_MODELS) do
+			if n:find(k, 1, true) then return true end
+		end
+		x = x.Parent
+	end
+	return false
+end
+
 local function myKulkasPrompts()
 	local pt = myPetak()
 	if not pt then return {}, nil end
 	local list = {}
 	for _, d in ipairs(pt:GetDescendants()) do
-		if d:IsA("ProximityPrompt") then
-			local x = d.Parent
-			while x and x ~= pt do
-				if x.Name:lower():find("kotakpendingin", 1, true) then
-					list[#list + 1] = d
-					break
-				end
-				x = x.Parent
-			end
+		if d:IsA("ProximityPrompt")
+			and (d.ActionText or ""):lower():find("buka kulkas", 1, true)
+			and inKulkasModel(d, pt) then
+			list[#list + 1] = d
 		end
 	end
 	table.sort(list, function(a, b) return a:GetFullName() < b:GetFullName() end)
@@ -820,7 +848,9 @@ local function scanCustomers()
 end
 
 -- ===== LAYANI (dari isi tas) =====
+-- badCust[prompt] = waktu (os.clock) sampai kapan dilewati; makin sering gagal makin lama jedanya (maks 30 dtk)
 local badCust = setmetatable({}, {__mode = "k"})
+local failCount = setmetatable({}, {__mode = "k"})
 local warnedName = {}
 local custCache, custT = {}, -1e9
 
@@ -892,19 +922,24 @@ local function doServe()
 				log("nama menu belum ada di daftar (dicocokkan lewat nama): " .. it.name)
 			end
 		end
-		local skip = badCust[c.p] and os.clock() - badCust[c.p] < 2
+		local skip = badCust[c.p] and os.clock() < badCust[c.p]
 		if not skip and c.p.Parent and c.p.Enabled and canFill(c.items, bag) then
 			setStatus("Layani " .. c.dish)
 			if serveOne(c) then
 				served = served + 1
 				servedAny = true
+				failCount[c.p] = nil
+				badCust[c.p] = nil
 				log("layani " .. c.dish)
 				for _, it in ipairs(c.items) do
 					bag[it.key] = (bag[it.key] or 0) - it.qty
 				end
 			else
-				badCust[c.p] = os.clock()
-				log("gagal layani " .. c.dish)
+				local n = (failCount[c.p] or 0) + 1
+				failCount[c.p] = n
+				local jeda = math.min(2 * 2 ^ (n - 1), 30)
+				badCust[c.p] = os.clock() + jeda
+				log(("gagal layani %s (coba lagi %ds)"):format(c.dish, jeda))
 			end
 		end
 	end
@@ -932,9 +967,16 @@ local function updateInflight()
 		if (cookNotif[fl.key] or 0) > fl.base or cookCount(fl.key) > fl.baseCnt then
 			table.remove(inflight, i)
 		elseif now - fl.t > 2 then
+			local rejected = unknownT >= fl.t - 0.1 and unknownT <= fl.t + 3
+			if rejected then
+				badId[fl.id] = true
+				log("id menu ditolak server: " .. tostring(fl.id) .. " (coba id lain)")
+			end
 			if rNotify then
-				failUntil[fl.key] = now + 3
-				log("masak tidak mulai: " .. nameOfKey(fl.key) .. " (bahan habis / kompor penuh?)")
+				failUntil[fl.key] = now + (rejected and 0.3 or 3)
+				if not rejected then
+					log("masak tidak mulai: " .. nameOfKey(fl.key) .. " (bahan habis / kompor penuh?)")
+				end
 			end
 			table.remove(inflight, i)
 		end
@@ -951,7 +993,7 @@ local function computeWants()
 	end
 	for _, fl in ipairs(inflight) do pool[fl.key] = (pool[fl.key] or 0) + 1 end
 
-	local daftar, rawDaftar = daftarList()
+	local daftar = daftarList()
 	for _, e in ipairs(daftar) do
 		if hasKoki(e) then
 			local k = keyOf(e.menuId)
@@ -973,7 +1015,9 @@ local function computeWants()
 		end
 	end
 
-	if rawDaftar > 0 then
+	-- Pakai daftar server kalau ada pesanan BUKAN ojol di dalamnya.
+	-- Kalau daftar kosong / hanya berisi ojol, pesanan dibaca dari pembeli yang menunggu.
+	if #daftar > 0 then
 		for _, e in ipairs(daftar) do
 			if not hasKoki(e) then
 				for _ = 1, (tonumber(e.n) or 1) do demand(e.menuId) end
@@ -984,7 +1028,7 @@ local function computeWants()
 			for _, it in ipairs(c.items) do
 				local e = byKey[it.key]
 				if e then
-					for _ = 1, it.qty do demand(e.ids[1], e.name) end
+					for _ = 1, it.qty do demand(pickId(e), e.name) end
 				elseif not warnedCook[it.key] then
 					warnedCook[it.key] = true
 					log("menu tidak dikenal, tidak dimasak: " .. it.name)
@@ -1031,10 +1075,245 @@ local function doCook()
 			inflight[#inflight + 1] = {id = w.id, key = w.key, t = os.clock(), base = base, baseCnt = baseCnt}
 			started = started + 1
 			cookedN = cookedN + 1
-			log("masak " .. w.name)
+			log("masak " .. w.name .. " (id=" .. tostring(w.id) .. ")")
 		end
 	end
 end
+
+local function cookingNow()
+	local n = #inflight
+	for _, m in ipairs(masakanList()) do
+		if m.jadi ~= true then n = n + 1 end
+	end
+	return n
+end
+
+-- ===== BUANG MAKANAN =====
+-- Prompt "Buang Makanan" (tempat sampah). Dipakai saat warung tutup, atau saat tas penuh sisa tak terpakai.
+local buangN = 0
+local trashPrompt, trashScanT = nil, -1e9
+local trashSelective = nil   -- nil = belum dites, true = bisa pilih makanan, false = prompt membuang sembarang
+
+local function bagTotalNow()
+	local _, t = bagCounts()
+	return tonumber(S.totalBawa) or t
+end
+
+local function customerNeeds()
+	local need = {}
+	for _, c in ipairs(customersNow()) do
+		for _, it in ipairs(c.items) do need[it.key] = (need[it.key] or 0) + it.qty end
+	end
+	return need
+end
+
+local function findTrashPrompt()
+	if trashPrompt and trashPrompt.Parent then return trashPrompt end
+	if os.clock() - trashScanT < 10 then return nil end
+	trashScanT = os.clock()
+	local pt = myPetak()
+	local hrp = hrpOf()
+	local me = hrp and hrp.Position
+	local best, bestD
+	local n = 0
+	for _, d in ipairs(workspace:GetDescendants()) do
+		n = n + 1
+		if n % 3000 == 0 then task.wait() end
+		if d:IsA("ProximityPrompt") and (d.ActionText or ""):lower():find("buang makanan", 1, true) then
+			local p = posOf(d)
+			local dist = (me and p) and (p - me).Magnitude or math.huge
+			if pt and d:IsDescendantOf(pt) then dist = dist - 1e6 end   -- utamakan milik lapak sendiri
+			if not best or dist < bestD then best, bestD = d, dist end
+		end
+	end
+	trashPrompt = best
+	log(best and ("prompt Buang Makanan ketemu: " .. best:GetFullName()) or "prompt Buang Makanan tidak ketemu")
+	return best
+end
+
+local function equipByKey(key)
+	local ch = lp.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local bp = lp:FindFirstChildOfClass("Backpack")
+	if not (hum and bp) then return end
+	for _, t in ipairs(ch:GetChildren()) do
+		if t:IsA("Tool") and keyOf(t.Name) == key then return end   -- sudah dipegang
+	end
+	for _, t in ipairs(bp:GetChildren()) do
+		if t:IsA("Tool") and keyOf(t.Name) == key then
+			hum:EquipTool(t)
+			task.wait(0.15)
+			return
+		end
+	end
+end
+
+-- tekan prompt buang sekali; return true kalau jumlah bawaan berkurang
+local function pressTrash(pr, prefKey)
+	local before = bagTotalNow()
+	if prefKey then pcall(equipByKey, prefKey) end
+	pcall(function() pr.HoldDuration = 0 end)
+	if fireproximityprompt then
+		pcall(fireproximityprompt, pr)
+	else
+		pcall(function()
+			pr:InputHoldBegin()
+			task.wait(0.1)
+			pr:InputHoldEnd()
+		end)
+	end
+	return waitFor(function() return bagTotalNow() < before end, 1.5)
+end
+
+-- mode "semua" = kosongkan tas, "sisa" = buang hanya yang tidak dibutuhkan pembeli
+local function buangMakanan(mode)
+	if buying then return false end
+	if mode == "sisa" and trashSelective == false then mode = "semua" end
+	buying = true
+	local ok, e = pcall(function()
+		local pr = findTrashPrompt()
+		if not pr then
+			setStatus("Tempat sampah tidak ketemu")
+			return
+		end
+		local hrp = hrpOf()
+		local back = hrp and hrp.CFrame
+		setStatus("Buang makanan (" .. mode .. ")...")
+		tpNear(pr)
+		local fails = 0
+		for _ = 1, 14 do
+			if bagTotalNow() <= 0 then break end
+			local before = bagCounts()
+			local need = customerNeeds()
+			local pref
+			if mode == "sisa" then
+				for k, n in pairs(before) do
+					if n > (need[k] or 0) then pref = k break end
+				end
+				if not pref then break end   -- tidak ada sisa lagi
+			end
+			if pressTrash(pr, pref) then
+				fails = 0
+				buangN = buangN + 1
+				if mode == "sisa" then
+					local after = bagCounts()
+					local wrong = false
+					for k, n in pairs(before) do
+						if (after[k] or 0) < n and n <= (need[k] or 0) then wrong = true end
+					end
+					if wrong then
+						trashSelective = false
+						log("peringatan: prompt membuang makanan yang masih dibutuhkan, mode pilih dimatikan")
+						break
+					else
+						trashSelective = true
+					end
+				end
+			else
+				fails = fails + 1
+				if fails >= 3 then break end
+			end
+			task.wait(0.15)
+		end
+		log(("buang makanan (%s) selesai, sisa di tas: %d"):format(mode, bagTotalNow()))
+		returnTo(back)
+	end)
+	buying = false
+	if not ok then log("ERROR buang " .. tostring(e)) end
+	return true
+end
+
+btnBuang.MouseButton1Click:Connect(function()
+	task.spawn(buangMakanan, "semua")
+	btnBuang.Text = "DIKIRIM"
+	task.wait(1.5)
+	btnBuang.Text = "BUANG SEMUA SEKARANG"
+end)
+
+-- Loop buang: (1) saat warung tutup, (2) saat tas penuh sisa tak terpakai
+task.spawn(function()
+	local wasOpen, closeAt
+	local stuckSince, stuckServed = nil, -1
+	while alive and gui.Parent do
+		pcall(function()
+			local open = S.buka ~= false
+			if wasOpen == nil then wasOpen = open end
+
+			-- 1) warung tutup: layani pembeli yang masih menunggu, lalu buang semua makanan
+			if opt.BuangTutup then
+				if open then
+					wasOpen, closeAt = true, nil
+				elseif wasOpen then
+					closeAt = closeAt or os.clock()
+					if os.clock() - closeAt >= BUANG_TUNGGU or #customersNow() == 0 then
+						wasOpen = false
+						if bagTotalNow() > 0 then
+							log("warung tutup, buang makanan")
+							buangMakanan("semua")
+						end
+					end
+				end
+			else
+				wasOpen = open
+			end
+
+			-- 2) macet: tas penuh, ada sisa yang tak dibutuhkan pembeli, dan tidak ada kemajuan
+			if opt.BuangMacet and on and not buying and not malingActive() then
+				local bag, total = bagCounts()
+				local cap = tonumber(S.kapBawa) or 6
+				if total > 0 and total + cookingNow() >= cap then
+					local need = customerNeeds()
+					local junk = false
+					for k, n in pairs(bag) do
+						if n > (need[k] or 0) then junk = true break end
+					end
+					if junk then
+						if stuckSince == nil or served ~= stuckServed then
+							stuckSince, stuckServed = os.clock(), served
+						elseif os.clock() - stuckSince >= BUANG_MACET then
+							stuckSince = nil
+							log("tas penuh & ada sisa tak terpakai, buang sisa")
+							buangMakanan("sisa")
+						end
+					else
+						stuckSince = nil
+					end
+				else
+					stuckSince = nil
+				end
+			else
+				stuckSince = nil
+			end
+		end)
+		task.wait(1)
+	end
+end)
+
+-- Watchdog: kalau AUTO nyala tapi tidak ada kemajuan 25 detik padahal ada pembeli, reset cache
+task.spawn(function()
+	local sig, since = nil, os.clock()
+	while alive and gui.Parent do
+		task.wait(2)
+		if on then
+			local _, bt = bagCounts()
+			local s = table.concat({served, cookedN, bt, tonumber(S.totalDilayani) or 0}, ":")
+			if s ~= sig then
+				sig, since = s, os.clock()
+			elseif os.clock() - since > 25 and not malingActive() and not buying and #customersNow() > 0 then
+				local nw = 0
+				pcall(function() nw = #computeWants() end)
+				log(("MACET? bawa=%d pembeli=%d perluMasak=%d dimasak=%d -> reset"):format(bt, #customersNow(), nw, cookingNow()))
+				inflight, failUntil = {}, {}
+				badCust = setmetatable({}, {__mode = "k"})
+				failCount = setmetatable({}, {__mode = "k"})
+				custT = -1e9
+				since = os.clock()
+			end
+		else
+			sig, since = nil, os.clock()
+		end
+	end
+end)
 
 -- ===== DIAGNOSA =====
 local function stateDump()
@@ -1051,19 +1330,15 @@ end
 -- ===== INFO PANEL (selalu diperbarui, tidak tergantung AUTO) =====
 local function refreshInfo()
 	local _, bagTotal = bagCounts()
-	local cooking = #inflight
-	for _, m in ipairs(masakanList()) do
-		if m.jadi ~= true then cooking = cooking + 1 end
-	end
 	local now = os.clock()
 	local function cd(isOn, nxt)
 		if not isOn then return "off" end
 		return math.max(0, math.ceil(nxt - now)) .. "d"
 	end
-	lblInfo.Text = ("Bawa %d/%d | Dimasak %d | Dilayani %d\nMaling: %d | Bahan %s/%s\nBeli bahan: %s | Isi kulkas: %s"):format(
-		tonumber(S.totalBawa) or bagTotal, tonumber(S.kapBawa) or 6, cooking, served, malingKills,
+	lblInfo.Text = ("Bawa %d/%d | Dimasak %d | Dilayani %d\nMaling: %d | Bahan %s/%s\nBeli: %s | Kulkas: %s | Buang: %d"):format(
+		tonumber(S.totalBawa) or bagTotal, tonumber(S.kapBawa) or 6, cookingNow(), served, malingKills,
 		tostring(S.totalBahan or "?"), tostring(S.kapBahan or "?"),
-		cd(opt.Bahan, nextBahan), cd(opt.Kulkas, nextKulkas))
+		cd(opt.Bahan, nextBahan), cd(opt.Kulkas, nextKulkas), buangN)
 end
 
 task.spawn(function()
@@ -1113,15 +1388,15 @@ btnOn.MouseButton1Click:Connect(function()
 			end
 		end)
 	else
-		setStatus("Berhenti (pukul maling, AFK, bahan & kulkas tetap aktif).")
+		setStatus("Berhenti (pukul maling, AFK, bahan, kulkas & buang tetap aktif).")
 	end
 end)
 
 btnCopy.MouseButton1Click:Connect(function()
 	local out = {}
-	out[#out + 1] = ("kapBawa=%s slotMasak=%s totalBawa=%s totalDilayani=%s total masak dikirim=%d fireproximityprompt=%s"):format(
+	out[#out + 1] = ("kapBawa=%s slotMasak=%s totalBawa=%s totalDilayani=%s total masak dikirim=%d fireproximityprompt=%s buka=%s"):format(
 		tostring(S.kapBawa), tostring(S.slotMasak), tostring(S.totalBawa), tostring(S.totalDilayani), cookedN,
-		tostring(fireproximityprompt ~= nil))
+		tostring(fireproximityprompt ~= nil), tostring(S.buka))
 
 	local names, all = {}, {}
 	for _, t in ipairs(malingTargets()) do names[#names + 1] = t.Name end
@@ -1141,6 +1416,12 @@ btnCopy.MouseButton1Click:Connect(function()
 		kulkasN, tostring(rKulkas ~= nil), tostring(opt.Kulkas), EVERY.Kulkas,
 		tostring(kp and kp.Name), #kl)
 	for _, pr in ipairs(kl) do out[#out + 1] = "  kulkas: " .. pr:GetFullName() end
+	out[#out + 1] = ("BUANG: dibuang=%d tutup=%s macet=%s pilihMakanan=%s promptSampah=%s"):format(
+		buangN, tostring(opt.BuangTutup), tostring(opt.BuangMacet), tostring(trashSelective),
+		tostring(trashPrompt and trashPrompt:GetFullName()))
+	local bad = {}
+	for id in pairs(badId) do bad[#bad + 1] = id end
+	out[#out + 1] = "ID MENU DITOLAK: " .. table.concat(bad, ", ")
 	out[#out + 1] = "BAWA: " .. flat(S.bawa, 0, 3)
 	out[#out + 1] = "DITUNGGU: " .. flat(S.ditunggu, 0, 6):sub(1, 900)
 	local dl, raw = daftarList()
@@ -1159,10 +1440,7 @@ btnCopy.MouseButton1Click:Connect(function()
 			c.dish, table.concat(its, " + "), tostring(c.model and c.model.Name))
 	end
 	do
-		local need = {}
-		for _, c in ipairs(scanCustomers()) do
-			for _, it in ipairs(c.items) do need[it.key] = (need[it.key] or 0) + it.qty end
-		end
+		local need = customerNeeds()
 		local bg, left = bagCounts(), {}
 		for k, n in pairs(bg) do
 			local extra = n - (need[k] or 0)
@@ -1189,4 +1467,5 @@ getgenv().WarungV4Clean = function()
 	pcall(function() gui:Destroy() end)
 end
 
-log("siap v5.1. Gangguan=" .. tostring(rGangguan ~= nil) .. " BeliBahan=" .. tostring(rBeli ~= nil) .. " Kulkas=" .. tostring(rKulkas ~= nil))
+log("siap v5.2. Gangguan=" .. tostring(rGangguan ~= nil) .. " BeliBahan=" .. tostring(rBeli ~= nil)
+	.. " Kulkas=" .. tostring(rKulkas ~= nil))
